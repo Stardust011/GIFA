@@ -35,7 +35,8 @@ jobs:
           ./Build.ps1 -Publish -Portable -Output output/portable
           New-Item -ItemType Directory -Path dist | Out-Null
           $version = ([xml][IO.File]::ReadAllText('Gifa.Desktop.csproj')).SelectSingleNode('/Project/PropertyGroup/Version').InnerText
-          if ($env:GITHUB_REF -like 'refs/tags/csharp-v*' -and $env:GITHUB_REF_NAME -ne "csharp-v$version") {
+          $releaseTag = $env:GITHUB_REF_NAME -replace '-signing-test$', ''
+          if ($env:GITHUB_REF -like 'refs/tags/csharp-v*' -and $releaseTag -ne "csharp-v$version") {
             throw "Release tag $env:GITHUB_REF_NAME does not match project version $version."
           }
           $archive = "dist/GIFA-$version-win-x64.zip"
@@ -77,24 +78,78 @@ jobs:
           name: GIFA-${{ github.sha }}
           path: dist
 
-      - name: Sign update manifest
+      - name: Sign executables and update manifest
         shell: pwsh
         env:
           CERTIFICATE_PRIVATE: ${{ secrets.CERTIFICATE_PRIVATE }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:CERTIFICATE_PRIVATE)) { throw 'CERTIFICATE_PRIVATE secret is required for signed releases.' }
-          $key = [Security.Cryptography.ECDsa]::Create()
+          $certPath = 'Update/release-code-signing-cert.pem'
+          $certPem = [IO.File]::ReadAllText($certPath)
+          $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromPem($certPem, $env:CERTIFICATE_PRIVATE)
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'gifa-codesign.pfx'
+          $pfxPassword = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+          $key = $null
           try {
-            $key.ImportFromPem($env:CERTIFICATE_PRIVATE)
-            if ($key.KeySize -ne 384) { throw 'The release signing key must be ECDSA P-384.' }
+            if (-not $certificate.HasPrivateKey -or $certificate.NotBefore.ToUniversalTime() -gt [DateTime]::UtcNow -or
+                $certificate.NotAfter.ToUniversalTime() -le [DateTime]::UtcNow) {
+              throw 'The Authenticode certificate is not currently valid or has no matching private key.'
+            }
+            $eku = $certificate.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' } |
+              ForEach-Object { [Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]$_ }
+            if (-not $eku -or -not ($eku.EnhancedKeyUsages | Where-Object { $_.Value -eq '1.3.6.1.5.5.7.3.3' })) {
+              throw 'The certificate must include the Code Signing EKU.'
+            }
+            $key = $certificate.GetECDsaPrivateKey()
+            if (-not $key -or $key.KeySize -ne 384) { throw 'The Authenticode key must be ECDSA P-384.' }
             $source = [IO.File]::ReadAllText('Update/ReleaseUpdates.cs')
             $pin = [regex]::Match($source, 'PinnedPublicKey = "([A-Za-z0-9+/=]+)"')
             if (-not $pin.Success -or [Convert]::ToBase64String($key.ExportSubjectPublicKeyInfo()) -cne $pin.Groups[1].Value) {
-              throw 'CERTIFICATE_PRIVATE does not match the source-pinned update public key.'
+              throw 'The Authenticode key does not match the source-pinned update public key.'
             }
-            $version = $env:GITHUB_REF_NAME.Substring('csharp-v'.Length)
+            [IO.File]::WriteAllBytes($pfxPath, $certificate.Export(
+              [Security.Cryptography.X509Certificates.X509ContentType]::Pfx, $pfxPassword))
+
+            $sdkBin = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits\10\bin'
+            $signtool = Get-ChildItem -Path $sdkBin -Filter signtool.exe -Recurse -File |
+              Where-Object { $_.Directory.Name -eq 'x64' } |
+              Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+              Select-Object -First 1 -ExpandProperty FullName
+            if (-not $signtool) { throw 'Windows SDK SignTool was not found.' }
+
+            $version = ([xml][IO.File]::ReadAllText('Gifa.Desktop.csproj')).SelectSingleNode('/Project/PropertyGroup/Version').InnerText
+            $expectedTag = "csharp-v$version"
+            if (($env:GITHUB_REF_NAME -replace '-signing-test$', '') -cne $expectedTag) {
+              throw "Signing tag $env:GITHUB_REF_NAME does not match project version $version."
+            }
+            $archivePath = "dist/GIFA-$version-win-x64.zip"
+            $portablePath = Join-Path $env:RUNNER_TEMP 'gifa-portable'
+            Expand-Archive -LiteralPath $archivePath -DestinationPath $portablePath
+            $executables = @(Get-ChildItem -LiteralPath $portablePath -Filter '*.exe' -Recurse -File)
+            if (-not ($executables | Where-Object { $_.FullName -eq (Join-Path $portablePath 'GIFA.exe') })) {
+              throw 'The portable archive does not contain the expected GIFA.exe launcher.'
+            }
+            $installerPath = "dist/installer/GIFA-$version-win-x64-Setup.exe"
+            if (-not (Test-Path -LiteralPath $installerPath -PathType Leaf)) { throw 'The setup executable is missing.' }
+            $executables += Get-Item -LiteralPath $installerPath
+            foreach ($file in $executables) {
+              & $signtool sign /f $pfxPath /p $pfxPassword /fd SHA256 /tr https://timestamp.digicert.com /td SHA256 /d 'GIFA' $file.FullName
+              if ($LASTEXITCODE -ne 0) { throw "Authenticode signing failed for $($file.Name) ($LASTEXITCODE)." }
+              $signature = Get-AuthenticodeSignature -FilePath $file.FullName
+              if ($signature.SignerCertificate.Thumbprint -ne $certificate.Thumbprint -or
+                  $signature.Status -in @('NotSigned', 'HashMismatch', 'NotSupportedFileFormat', 'SubjectFormUnknown', 'ProviderUnknown')) {
+                throw "Authenticode signature verification failed for $($file.Name): $($signature.Status)."
+              }
+            }
+
+            Remove-Item -LiteralPath $archivePath
+            ./Pack.ps1 -PublishDirectory $portablePath -Archive $archivePath
+            $hash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $(Split-Path -Leaf $archivePath)" | Set-Content "$archivePath.sha256" -Encoding ascii
+            $hash = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $(Split-Path -Leaf $installerPath)" | Set-Content "$installerPath.sha256" -Encoding ascii
+
             $name = "GIFA-$version-win-x64.zip"
-            $archivePath = "dist/$name"
             $archive = [IO.File]::ReadAllBytes($archivePath)
             $payload = [ordered]@{
               schema = 1
@@ -116,7 +171,9 @@ jobs:
             } | ConvertTo-Json -Compress
             [IO.File]::WriteAllText('dist/GIFA-update.json', $envelope, [Text.UTF8Encoding]::new($false))
           } finally {
-            $key.Dispose()
+            if ($key) { $key.Dispose() }
+            $certificate.Dispose()
+            if (Test-Path -LiteralPath $pfxPath) { Remove-Item -LiteralPath $pfxPath -Force }
           }
 
       - name: Upload signed release artifacts
@@ -128,7 +185,7 @@ jobs:
           compression-level: 0
 
   attest:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/csharp-v')
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -150,9 +207,32 @@ jobs:
             dist/**/*.zip
             dist/**/*.exe
 
-  publish:
+  attest-release:
     if: startsWith(github.ref, 'refs/tags/csharp-v')
-    needs: [sign, attest]
+    needs: sign
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download signed release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: GIFA-release-${{ github.sha }}
+          path: dist
+
+      - name: Attest signed build provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: |
+            dist/**/*.zip
+            dist/**/*.exe
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/csharp-v') && !endsWith(github.ref, '-signing-test')
+    needs: [sign, attest-release]
     runs-on: ubuntu-latest
     permissions:
       contents: write
