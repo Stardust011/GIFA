@@ -100,7 +100,7 @@ jobs:
             if (-not $eku -or -not ($eku.EnhancedKeyUsages | Where-Object { $_.Value -eq '1.3.6.1.5.5.7.3.3' })) {
               throw 'The certificate must include the Code Signing EKU.'
             }
-            $key = $certificate.GetECDsaPrivateKey()
+            $key = [Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPrivateKey($certificate)
             if (-not $key -or $key.KeySize -ne 384) { throw 'The Authenticode key must be ECDSA P-384.' }
             $source = [IO.File]::ReadAllText('Update/ReleaseUpdates.cs')
             $pin = [regex]::Match($source, 'PinnedPublicKey = "([A-Za-z0-9+/=]+)"')
