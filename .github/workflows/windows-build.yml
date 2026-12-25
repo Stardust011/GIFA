@@ -133,7 +133,7 @@ jobs:
             if (-not (Test-Path -LiteralPath $installerPath -PathType Leaf)) { throw 'The setup executable is missing.' }
             $executables += Get-Item -LiteralPath $installerPath
             foreach ($file in $executables) {
-              & $signtool sign /f $pfxPath /p $pfxPassword /fd SHA256 /tr https://timestamp.digicert.com /td SHA256 /d 'GIFA' $file.FullName
+              & $signtool sign /f $pfxPath /p $pfxPassword /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /d 'GIFA' $file.FullName
               if ($LASTEXITCODE -ne 0) { throw "Authenticode signing failed for $($file.Name) ($LASTEXITCODE)." }
               $signature = Get-AuthenticodeSignature -FilePath $file.FullName
               if ($signature.SignerCertificate.Thumbprint -ne $certificate.Thumbprint -or
