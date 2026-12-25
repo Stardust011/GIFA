@@ -35,6 +35,9 @@ jobs:
           ./Build.ps1 -Publish -Portable -Output output/portable
           New-Item -ItemType Directory -Path dist | Out-Null
           $version = ([xml][IO.File]::ReadAllText('Gifa.Desktop.csproj')).SelectSingleNode('/Project/PropertyGroup/Version').InnerText
+          if ($env:GITHUB_REF -like 'refs/tags/csharp-v*' -and $env:GITHUB_REF_NAME -ne "csharp-v$version") {
+            throw "Release tag $env:GITHUB_REF_NAME does not match project version $version."
+          }
           $archive = "dist/GIFA-$version-win-x64.zip"
           ./Pack.ps1 -PublishDirectory output/portable -Archive $archive
           $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -51,6 +54,75 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: GIFA-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+
+  sign:
+    if: startsWith(github.ref, 'refs/tags/csharp-v')
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check out pinned public key
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: GIFA-${{ github.sha }}
+          path: dist
+
+      - name: Sign update manifest
+        shell: pwsh
+        env:
+          CERTIFICATE_PRIVATE: ${{ secrets.CERTIFICATE_PRIVATE }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:CERTIFICATE_PRIVATE)) { throw 'CERTIFICATE_PRIVATE secret is required for signed releases.' }
+          $key = [Security.Cryptography.ECDsa]::Create()
+          try {
+            $key.ImportFromPem($env:CERTIFICATE_PRIVATE)
+            if ($key.KeySize -ne 384) { throw 'The release signing key must be ECDSA P-384.' }
+            $source = [IO.File]::ReadAllText('Update/ReleaseUpdates.cs')
+            $pin = [regex]::Match($source, 'PinnedPublicKey = "([A-Za-z0-9+/=]+)"')
+            if (-not $pin.Success -or [Convert]::ToBase64String($key.ExportSubjectPublicKeyInfo()) -cne $pin.Groups[1].Value) {
+              throw 'CERTIFICATE_PRIVATE does not match the source-pinned update public key.'
+            }
+            $version = $env:GITHUB_REF_NAME.Substring('csharp-v'.Length)
+            $name = "GIFA-$version-win-x64.zip"
+            $archivePath = "dist/$name"
+            $archive = [IO.File]::ReadAllBytes($archivePath)
+            $payload = [ordered]@{
+              schema = 1
+              product = 'GIFA-CSharp'
+              version = $version
+              name = $name
+              size = $archive.Length
+              sha256 = [Convert]::ToHexStringLower([Security.Cryptography.SHA256]::HashData($archive))
+            } | ConvertTo-Json -Compress
+            $payloadBytes = [Text.UTF8Encoding]::new($false).GetBytes($payload)
+            $signature = $key.SignData(
+              $payloadBytes,
+              [Security.Cryptography.HashAlgorithmName]::SHA384,
+              [Security.Cryptography.DSASignatureFormat]::IeeeP1363FixedFieldConcatenation
+            )
+            $envelope = [ordered]@{
+              payload = [Convert]::ToBase64String($payloadBytes)
+              signature = [Convert]::ToBase64String($signature)
+            } | ConvertTo-Json -Compress
+            [IO.File]::WriteAllText('dist/GIFA-update.json', $envelope, [Text.UTF8Encoding]::new($false))
+          } finally {
+            $key.Dispose()
+          }
+
+      - name: Upload signed release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: GIFA-release-${{ github.sha }}
           path: dist/
           if-no-files-found: error
           compression-level: 0
@@ -77,3 +149,34 @@ jobs:
           subject-path: |
             dist/**/*.zip
             dist/**/*.exe
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/csharp-v')
+    needs: [sign, attest]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: GIFA-release-${{ github.sha }}
+          path: dist
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#csharp-v}"
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "GIFA v$version" \
+            --notes "Built from source commit $GITHUB_SHA by the Windows build workflow. The ZIP checksum and signed update manifest are included. Build provenance is available in GitHub attestations." \
+            --latest=false \
+            dist/GIFA-"$version"-win-x64.zip \
+            dist/GIFA-"$version"-win-x64.zip.sha256 \
+            dist/GIFA-update.json \
+            dist/SOURCE.txt \
+            dist/installer/GIFA-"$version"-win-x64-Setup.exe \
+            dist/installer/GIFA-"$version"-win-x64-Setup.exe.sha256

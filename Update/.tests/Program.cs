@@ -14,7 +14,7 @@ const string manifestName = "GIFA-update.json";
 var current = new Version(0, 3, 1);
 var target = new Version(0, 10, 0);
 var cancellation = CancellationToken.None;
-using var signer = RSA.Create(2048);
+using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP384);
 string publicKey = Convert.ToBase64String(signer.ExportSubjectPublicKeyInfo());
 using var buffer = new MemoryStream();
 using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
@@ -97,7 +97,11 @@ Console.WriteLine("C# update offline tests passed.");
 byte[] Sign(string product)
 {
     byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new { schema = 1, product, version = "0.10.0", name = zipName, size = archive.Length, sha256 });
-    return JsonSerializer.SerializeToUtf8Bytes(new { payload, signature = signer.SignData(payload, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1) });
+    return JsonSerializer.SerializeToUtf8Bytes(new
+    {
+        payload,
+        signature = signer.SignData(payload, HashAlgorithmName.SHA384, DSASignatureFormat.IeeeP1363FixedFieldConcatenation)
+    });
 }
 static object Release(string tag, object[] assets, bool draft = false, bool prerelease = false) => new { tag_name = tag, draft, prerelease, assets };
 static string AssetUrl(string tag, string name) => $"https://github.com/Stardust011/GIFA/releases/download/{tag}/{name}";

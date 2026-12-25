@@ -22,7 +22,7 @@ internal sealed class ReleaseUpdates : IDisposable
     private const string TagPrefix = "csharp-v";
     private const string AssetPrefix = "GIFA";
     private const string ManifestName = AssetPrefix + "-update.json";
-    private const string PinnedPublicKey = "";
+    private const string PinnedPublicKey = "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEaTGUskZy3gvf10zLfTFpzX3SUxo/XTPzThdBT9Xq+VZPv1BcWnmokxt+/FJa9H7mCNNrOHC3WA7Q5f/0wP4PxhSZlSYk87CHZIw//haqXK/d2M/Of8M5HA9QA1aUeKTE";
     private const int PageSize = 30, PageLimit = 5;
     private const int PageBytes = 2 * 1024 * 1024, ManifestBytes = 64 * 1024, ArchiveBytes = 128 * 1024 * 1024;
     private static readonly JsonDocumentOptions JsonOptions = new() { MaxDepth = 24, AllowDuplicateProperties = false };
@@ -191,23 +191,22 @@ internal sealed class ReleaseUpdates : IDisposable
         }
     }
 
-    private static RSA? OpenTrust(string pin)
+    private static ECDsa? OpenTrust(string pin)
     {
         if (pin.Length == 0) return null;
-        var rsa = RSA.Create();
+        var key = ECDsa.Create();
         try
         {
             byte[] spki = CanonicalBase64(pin);
-            rsa.ImportSubjectPublicKeyInfo(spki, out int consumed);
-            if (consumed == spki.Length && rsa.KeySize is >= 2048 and <= 4096 && rsa.ExportParameters(false).Exponent is [1, 0, 1])
-                return rsa;
+            key.ImportSubjectPublicKeyInfo(spki, out int consumed);
+            if (consumed == spki.Length && key.KeySize == 384) return key;
         }
         catch (Exception error) when (error is CryptographicException or FormatException) { }
-        rsa.Dispose();
+        key.Dispose();
         return null;
     }
 
-    private static string? VerifyManifest(byte[] wire, RSA trust, Version version, Asset zip)
+    private static string? VerifyManifest(byte[] wire, ECDsa trust, Version version, Asset zip)
     {
         try
         {
@@ -216,7 +215,8 @@ internal sealed class ReleaseUpdates : IDisposable
             if (!HasFields(outer, "payload", "signature")) return null;
             byte[] payload = CanonicalBase64(ReadString(outer, "payload"));
             byte[] signature = CanonicalBase64(ReadString(outer, "signature"));
-            if (signature.Length != trust.KeySize / 8 || !trust.VerifyData(payload, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))
+            if (signature.Length != trust.KeySize / 4 ||
+                !trust.VerifyData(payload, signature, HashAlgorithmName.SHA384, DSASignatureFormat.IeeeP1363FixedFieldConcatenation))
                 return null;
             using var doc = JsonDocument.Parse(payload, JsonOptions);
             var signed = doc.RootElement;
