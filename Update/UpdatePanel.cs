@@ -235,7 +235,7 @@ internal sealed class UpdatePanel : IDisposable
         try { using var browser = Process.Start(new ProcessStartInfo(officialPage.AbsoluteUri) { UseShellExecute = true }); }
         catch (Exception error) when (error is Win32Exception or InvalidOperationException)
         {
-            SetFeedback("无法打开浏览器，请手动访问 GitHub 上 FinalLawer/GIFA 的发布页，选择正式版 ZIP。");
+            SetFeedback("无法打开浏览器，请手动访问 GitHub 上 Stardust011/GIFA 的发布页，选择正式版 ZIP。");
         }
     }
 

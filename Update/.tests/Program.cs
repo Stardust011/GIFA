@@ -6,12 +6,12 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Gifa.Update;
 
-const string feedUrl = "https://api.github.com/repos/FinalLawer/GIFA/releases?per_page=30&page=1";
+const string feedUrl = "https://api.github.com/repos/Stardust011/GIFA/releases?per_page=30&page=1";
 const string cdnUrl = "https://release-assets.githubusercontent.com/mock/manifest?mock=1";
 const string tag = "csharp-v0.10.0";
 const string zipName = "GIFA-0.10.0-win-x64.zip";
 const string manifestName = "GIFA-update.json";
-var current = new Version(0, 3, 0);
+var current = new Version(0, 3, 1);
 var target = new Version(0, 10, 0);
 var cancellation = CancellationToken.None;
 using var signer = RSA.Create(2048);
@@ -44,6 +44,12 @@ using (var unchanged = new ReleaseUpdates(new MockFeed(url => url == feedUrl ? J
 using (var noArchive = new ReleaseUpdates(new MockFeed(url => url == feedUrl
     ? Json(JsonSerializer.Serialize(new[] { Release(tag, [Asset(tag, "GIFA-CSharp-0.10.0-win-x64.zip", 1)]) })) : Unexpected(url)), publicKey))
     Require((await noArchive.CheckAsync(current, cancellation)).State == ReleaseState.NoArchive, "An obsolete archive name cannot match the formal release");
+using (var largeArchive = new ReleaseUpdates(new MockFeed(url => url == feedUrl
+    ? Json(JsonSerializer.Serialize(new[] { Release(tag, [Asset(tag, zipName, 80 * 1024 * 1024)]) })) : Unexpected(url)), ""))
+    Require((await largeArchive.CheckAsync(current, cancellation)).State == ReleaseState.NoTrust, "An 80 MiB release archive fits the supported size limit");
+using (var oversizedArchive = new ReleaseUpdates(new MockFeed(url => url == feedUrl
+    ? Json(JsonSerializer.Serialize(new[] { Release(tag, [Asset(tag, zipName, 129 * 1024 * 1024)]) })) : Unexpected(url)), publicKey))
+    await Rejects(() => oversizedArchive.CheckAsync(current, cancellation), "Release archives larger than 128 MiB are rejected");
 using (var badLocation = new ReleaseUpdates(new MockFeed(url => url == feedUrl
     ? Json(JsonSerializer.Serialize(new[] { Release(tag, [Asset(tag, zipName, archive.Length, url: "https://example.invalid/file.zip")]) }))
     : Unexpected(url)), publicKey))
@@ -85,7 +91,7 @@ using (var unsafeRedirect = new ReleaseUpdates(new MockFeed(url => url == feedUr
     url == AssetUrl(tag, manifestName) ? Redirect("https://release-assets.githubusercontent.com.example.invalid/mock") : Unexpected(url)), publicKey))
     await Rejects(() => unsafeRedirect.CheckAsync(current, cancellation), "Redirects to lookalike hosts are rejected");
 
-Require(ReleaseUpdates.ReleasePage(target).AbsoluteUri == $"https://github.com/FinalLawer/GIFA/releases/tag/{tag}", "Manual link is the canonical C# tag");
+Require(ReleaseUpdates.ReleasePage(target).AbsoluteUri == $"https://github.com/Stardust011/GIFA/releases/tag/{tag}", "Manual link is the canonical C# tag");
 Console.WriteLine("C# update offline tests passed.");
 
 byte[] Sign(string product)
@@ -94,7 +100,7 @@ byte[] Sign(string product)
     return JsonSerializer.SerializeToUtf8Bytes(new { payload, signature = signer.SignData(payload, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1) });
 }
 static object Release(string tag, object[] assets, bool draft = false, bool prerelease = false) => new { tag_name = tag, draft, prerelease, assets };
-static string AssetUrl(string tag, string name) => $"https://github.com/FinalLawer/GIFA/releases/download/{tag}/{name}";
+static string AssetUrl(string tag, string name) => $"https://github.com/Stardust011/GIFA/releases/download/{tag}/{name}";
 static object Asset(string tag, string name, int size, string? digest = null, string? url = null) =>
     new { name, size, digest, state = "uploaded", browser_download_url = url ?? AssetUrl(tag, name) };
 static HttpResponseMessage Json(string content) => new(HttpStatusCode.OK) { Content = new StringContent(content) };

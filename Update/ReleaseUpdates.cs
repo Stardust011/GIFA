@@ -15,7 +15,7 @@ internal sealed class UpdateFailure(string message) : Exception(message);
 
 internal sealed class ReleaseUpdates : IDisposable
 {
-    private const string Repo = "FinalLawer/GIFA";
+    private const string Repo = "Stardust011/GIFA";
     private const string WebRoot = "https://github.com/" + Repo + "/releases";
     private const string ApiRoot = "https://api.github.com/repos/" + Repo + "/releases";
     private const string Product = "GIFA-CSharp";
@@ -24,7 +24,7 @@ internal sealed class ReleaseUpdates : IDisposable
     private const string ManifestName = AssetPrefix + "-update.json";
     private const string PinnedPublicKey = "";
     private const int PageSize = 30, PageLimit = 5;
-    private const int PageBytes = 2 * 1024 * 1024, ManifestBytes = 64 * 1024, ArchiveBytes = 64 * 1024 * 1024;
+    private const int PageBytes = 2 * 1024 * 1024, ManifestBytes = 64 * 1024, ArchiveBytes = 128 * 1024 * 1024;
     private static readonly JsonDocumentOptions JsonOptions = new() { MaxDepth = 24, AllowDuplicateProperties = false };
 
     private sealed record Asset(string Name, int Size, string? Digest, Uri Url);
