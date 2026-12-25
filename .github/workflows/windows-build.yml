@@ -35,8 +35,7 @@ jobs:
           ./Build.ps1 -Publish -Portable -Output output/portable
           New-Item -ItemType Directory -Path dist | Out-Null
           $version = ([xml][IO.File]::ReadAllText('Gifa.Desktop.csproj')).SelectSingleNode('/Project/PropertyGroup/Version').InnerText
-          $releaseTag = $env:GITHUB_REF_NAME -replace '-signing-test$', ''
-          if ($env:GITHUB_REF -like 'refs/tags/csharp-v*' -and $releaseTag -ne "csharp-v$version") {
+          if ($env:GITHUB_REF -like 'refs/tags/csharp-v*' -and $env:GITHUB_REF_NAME -ne "csharp-v$version") {
             throw "Release tag $env:GITHUB_REF_NAME does not match project version $version."
           }
           $archive = "dist/GIFA-$version-win-x64.zip"
@@ -119,7 +118,7 @@ jobs:
 
             $version = ([xml][IO.File]::ReadAllText('Gifa.Desktop.csproj')).SelectSingleNode('/Project/PropertyGroup/Version').InnerText
             $expectedTag = "csharp-v$version"
-            if (($env:GITHUB_REF_NAME -replace '-signing-test$', '') -cne $expectedTag) {
+            if ($env:GITHUB_REF_NAME -cne $expectedTag) {
               throw "Signing tag $env:GITHUB_REF_NAME does not match project version $version."
             }
             $archivePath = "dist/GIFA-$version-win-x64.zip"
@@ -231,7 +230,7 @@ jobs:
             dist/**/*.exe
 
   publish:
-    if: startsWith(github.ref, 'refs/tags/csharp-v') && !endsWith(github.ref, '-signing-test')
+    if: startsWith(github.ref, 'refs/tags/csharp-v')
     needs: [sign, attest-release]
     runs-on: ubuntu-latest
     permissions:
